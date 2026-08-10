@@ -35,6 +35,8 @@ around and re-running them after any future edit to `ZoteroCiteLinker.bas`.
 | `run_title_fallback_test.py`    | Wires the above together.                                              |
 | `no_url_bibliography_driver.bas` | Basic code that runs `ZCL_LinkBibliographyURLs` against a synthetic bibliography with no URL in it at all - the ordinary case for most references, not an edge case. |
 | `run_no_url_bibliography_test.py` | Wires the above together - this is the test that would have caught the "Index out of defined range" crash reported against a real style with no bibliography URLs (see the bug writeup below). |
+| `multiref_driver.bas`           | Basic code that calls `ExtractAuthorYearCitations` directly with both values of `multiRefCommaSep` against the same synthetic citation text. |
+| `run_multiref_test.py`          | Wires the above together - checks the two calls produce genuinely different citation counts (see the bug writeup below). |
 
 ## Prerequisites
 
@@ -67,9 +69,10 @@ around and re-running them after any future edit to `ZoteroCiteLinker.bas`.
    python3 run_no_bibliography_test.py
    python3 run_title_fallback_test.py
    python3 run_no_url_bibliography_test.py
+   python3 run_multiref_test.py
    ```
 
-   All seven exit non-zero and print `FAIL ...` lines on failure; add
+   All eight exit non-zero and print `FAIL ...` lines on failure; add
    `--port 2003` to any of them if you started LibreOffice on a different
    port.
 
@@ -447,3 +450,55 @@ not to build the template. `gen_icons.py` prints ready-to-paste `ICONS_24`/
 `ICONS_16` Python dicts when run; the source `icons/*.png` files are
 included for reference/editing, not because `build_ott_template.py` reads
 them at build time (it doesn't - it only reads the embedded base64).
+
+## A fourteenth bug (and one piece of dead code): a parameter that was never actually respected
+
+Found not by a user hitting a symptom, but by a code-review pass looking
+specifically for simplification opportunities - a reminder that "simplify
+this" and "is this correct" often turn out to be the same question.
+
+`ExtractAuthorYearCitations` takes a `multiRefCommaSep` parameter that's
+supposed to control whether commas *within* a single grouped citation split
+it into multiple citations (used differently by different styles - `False`
+for molecular-plant/chicago-author-date/modern-language-association, `True`
+for apa/elsevier-harvard/etc., per `ExtractCitations`' dispatch table).
+Right after the `Optional` parameter declarations, the function had:
+
+```basic
+multiRefCommaSep = True ' VBA default; callers below override where needed via param
+```
+
+This unconditionally *overwrote* the parameter the instant the function
+started, regardless of what the caller passed. The comment describes what
+was clearly the original intent (a default that callers can override) but
+the code does the opposite - it stomps the override. In practice this meant
+the `False` styles never got their intended "leave commas alone, only split
+on semicolons/parens" behavior; they always behaved as if `True` had been
+passed.
+
+**Why this survived every test in this suite up to now:** every real-sample
+document, and the synthetic integration test, exercises styles that
+either (a) call with `multiRefCommaSep:=True` already (so the bug had no
+effect) or (b) don't hit a citation shape where the difference is visible
+(a comma has to appear *after* a digit has already been seen within the same
+grouped citation for the two settings to diverge at all - see
+`multiref_driver.bas` for the specific text pattern, `"2020a, b,"`,
+engineered to trigger exactly that). No existing real sample happens to use
+one of the affected styles with that specific shape.
+
+Fixed by deleting the stray line - `multiRefCommaSep` now genuinely comes
+from the caller, which is presumably what it was always meant to do. Added
+`run_multiref_test.py`, which calls `ExtractAuthorYearCitations` directly
+with both parameter values against the same text and checks the resulting
+citation counts differ (1 vs 2) - this is a synthetic, not real-document,
+test: the affected styles (molecular-plant, chicago-author-date,
+modern-language-association) still have no real-sample coverage in this
+suite at all, so this only proves the parameter is respected, not that real
+Zotero output in one of those styles links correctly end to end.
+
+Also removed while addressing this: `ExtractNumberInBrackets` (defined,
+never called - confirmed dead in the original VBA source as well as this
+port) and `DicHas` (defined, never called). Deleting dead code has no
+behavioral effect and needed no new test - it's here because both were
+found and removed in the same pass as the bug above, not because either
+was itself broken.

@@ -96,7 +96,15 @@
 '      elsevier-harvard, etc.) and citation styles other than angewandte-chemie have
 '      still not been tested against real Zotero output, only synthetic data. Grouped
 '      numeric citations are now confirmed (see above); grouped author-year citations
-'      (e.g. "(Smith, 2020; Jones, 2021)") are not.
+'      (e.g. "(Smith, 2020; Jones, 2021)") are not. A real bug was found and fixed in
+'      this exact area since the above was last confirmed: ExtractAuthorYearCitations
+'      had a stray line unconditionally forcing multiRefCommaSep to True, silently
+'      discarding the False value the dispatch table passes for molecular-plant,
+'      chicago-author-date, and modern-language-association - those styles never
+'      actually got their intended "don't split on commas within one citation"
+'      behaviour. Fixed and covered by a synthetic regression test (see
+'      /tests/run_multiref_test.py), but - per the rest of this note - still not
+'      confirmed against a real document using any of those three styles.
 ' Please test further against real Zotero-linked .odt files (especially with
 ' author-year citation styles) and report back anything that doesn't match so the
 ' relevant section can be adjusted.
@@ -329,14 +337,6 @@ Private Sub DicAdd(oDic As Object, sKey As String, vVal As Variant)
     On Error GoTo 0
     oDic.Add(vVal, sKey)
 End Sub
-
-Private Function DicHas(oDic As Object, sKey As String) As Boolean
-    Dim v As Variant
-    On Error Resume Next
-    v = oDic.Item(sKey)
-    DicHas = (Err = 0)
-    On Error GoTo 0
-End Function
 
 Private Function DicGet(oDic As Object, sKey As String) As String
     On Error Resume Next
@@ -763,7 +763,13 @@ Private Sub ExtractAuthorYearCitations(oAnchor As Object, sMarkName As String, B
     Dim oStartMark As Object, oEndMark As Object
     Dim nChars As Long, i As Long
 
-    multiRefCommaSep = True ' VBA default; callers below override where needed via param
+    ' BUGFIX: this line used to unconditionally set multiRefCommaSep = True
+    ' here, silently discarding the caller's actual argument - meaning the
+    ' False case (used by molecular-plant, chicago-author-date, and
+    ' modern-language-association in ExtractCitations' dispatch table) never
+    ' took effect; those styles always got True's comma-splitting behavior
+    ' regardless of what was passed. Removed - multiRefCommaSep now genuinely
+    ' comes from the caller, as the parameter was always meant to.
     Set json = ParseCSLCitationJson(sMarkName)
 
     ReDim citations(0)
@@ -843,71 +849,6 @@ CreateCitationObject:
         inCitation = False
     End If
     Return
-End Sub
-
-' Extracts citations for simple numeric styles, e.g., [1], [2], [3]
-Private Sub ExtractNumberInBrackets(oAnchor As Object, sMarkName As String, ByRef citations() As CitationRec, Optional bracket As String)
-    Dim oWalk As Object, oBoundStart As Object, oBoundEnd As Object
-    Dim sChar As String
-    Dim rangeIndex As Long
-    Dim startBracket As String, endBracket As String
-    Dim inBrackets As Boolean
-    Dim json As Object
-    Dim oStartMark As Object, oEndMark As Object
-    Dim nChars As Long, i As Long
-
-    If bracket = "" Then bracket = "[]"
-    Set json = ParseCSLCitationJson(sMarkName)
-
-    ReDim citations(0)
-    rangeIndex = -1
-    startBracket = Left(bracket, 1)
-    endBracket = Right(bracket, 1)
-    inBrackets = False
-
-    nChars = Len(oAnchor.getString())
-    oWalk = WalkerNew(oAnchor)
-
-    For i = 1 To nChars
-        sChar = WalkerNext(oWalk, oBoundStart, oBoundEnd)
-
-        If sChar = startBracket Then
-            inBrackets = True
-            Set oStartMark = oBoundEnd
-            Set oEndMark = Nothing
-
-        ElseIf sChar = endBracket And inBrackets Then
-            If Not (oEndMark Is Nothing) Then
-                rangeIndex = rangeIndex + 1
-                If rangeIndex > UBound(citations) Then ReDim Preserve citations(0 To rangeIndex)
-
-                citations(rangeIndex).RangeStart = oStartMark
-                citations(rangeIndex).RangeEnd = oEndMark
-                citations(rangeIndex).BibTitle = RemoveHtmlTags(DicGet(json, "CSL.citationItems(" & rangeIndex & ").itemData.title"))
-                citations(rangeIndex).BibId = DicGet(json, "CSL.citationItems(" & rangeIndex & ").itemData.id")
-                citations(rangeIndex).BibAuthor = DicGet(json, "CSL.citationItems(" & rangeIndex & ").itemData.author(0).family")
-
-                Dim yearVal As String
-                yearVal = DicGet(json, "CSL.citationItems(" & rangeIndex & ").itemData.issued.dateparts(0)(0)")
-                If yearVal = "" Then yearVal = DicGet(json, "CSL.citationItems(" & rangeIndex & ").itemData.issued.date-parts(0)(0)")
-                citations(rangeIndex).BibYear = yearVal
-            End If
-            inBrackets = False
-
-        ElseIf inBrackets And IsNumeric(sChar) Then
-            Set oEndMark = oBoundEnd
-        End If
-    Next i
-
-    If rangeIndex = -1 Then
-        ' BUGFIX: see the note in RegexFindAllWithPos above - StarBasic
-        ' rejects any explicit negative array bound outright (error 9), for
-        ' any element type. An unsized ReDim is the correct way to produce a
-        ' genuine zero-length citations() array here.
-        ReDim citations()
-    Else
-        ReDim Preserve citations(0 To rangeIndex)
-    End If
 End Sub
 
 ' Extracts citations for complex numeric styles, e.g., [47, 98, 100-102]
