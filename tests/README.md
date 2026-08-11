@@ -502,3 +502,62 @@ port) and `DicHas` (defined, never called). Deleting dead code has no
 behavioral effect and needed no new test - it's here because both were
 found and removed in the same pass as the bug above, not because either
 was itself broken.
+
+## Consolidating duplicated logic
+
+A follow-up pass, not bug-driven this time - a code-review pass had
+previously identified five places where the same logic was duplicated
+across 2-3 call sites each. All five were consolidated into shared helpers,
+each verified against the full test suite (all 8 tests, unchanged)
+immediately after the change, one consolidation at a time rather than as
+one large edit:
+
+1. **Citation-metadata population** (`PopulateCitationMetadata`) - the
+   ~8-line block building a `CitationRec`'s title/id/author/year from parsed
+   JSON was duplicated in `ExtractAuthorYearCitations`,
+   `ExtractSerialNumberCitations`, and `ZoteroLinkCitation`'s single-item
+   fast path. Now one helper, called from all three (confirmed StarBasic
+   correctly supports passing a `Type` array element like `citations(i)` by
+   reference into a `Sub` parameter - verified directly before relying on
+   it, given this codebase's history of StarBasic behaving unlike VBA in
+   ways that only show up at runtime).
+2. **Citation-mark iteration** (`GetCitationCursors`) - the "find every
+   Zotero citation ReferenceMark, get a cursor for its anchor" search was
+   duplicated in `SetZoteroCitationColor` and `SetZoteroCitationStyle`. Now
+   one helper returning an array of cursors; each setter just loops over it
+   applying its own single property.
+3. **URL/email hyperlink conversion** (`ConvertMatchesToHyperlinks`) -
+   `ConvertTextToHyperlinks` and `ConvertEmailsToHyperlinks` shared the same
+   paragraph-iteration and regex-match loop, differing only in the pattern,
+   the URL prefix (`""` vs `"mailto:"`), and whether trailing sentence
+   punctuation gets trimmed off a match (URLs only). Both functions still
+   exist under their original names as thin wrappers, so nothing calling
+   them (`ZCL_LinkBibliographyURLs`, `ZCL_LinkEmails`) needed to change.
+4. **Hyperlink removal** (`ClearHyperlinksWhere`) - `FuncZoteroUnlinkCitations`
+   and `FuncZoteroUnlinkWebLinks` shared the same paragraph/portion double-
+   loop, differing only in which category of link (`CITE_` vs `HTTP`/
+   `MAILTO:`) actually gets cleared. The citation-specific bookmark cleanup
+   in `FuncZoteroUnlinkCitations` (unique to it) stayed separate.
+5. **Regex match scanning** (`FindAllMatchBounds`) - the riskiest of the
+   five, and the only one where the two original functions genuinely built
+   different result shapes (`RegexFindAll` de-quotes matches via
+   `bGroup1Bias`; `RegexFindAllWithPos` returns raw position/length/text
+   triples), so a full merge wasn't possible. Instead, just the
+   `searchForward` loop itself - including its trickiest part, the zero-
+   length-match guard that prevents an infinite loop - was pulled into a
+   shared function returning raw match boundaries (including capture-group-1
+   offsets), leaving each caller to build its own result shape from those
+   boundaries. Given `RegexFindAll` drives JSON tokenizing (used by
+   everything downstream, including all real-sample tests) and
+   `RegexFindAllWithPos` drives URL/email linking, this one got the most
+   scrutiny: full regression suite after the change, no shortcuts.
+
+**Net effect:** total line count barely moved (1386 -> 1377 non-comment
+lines) - most of the raw savings from removing duplicate blocks went
+straight back into documenting each new shared helper, matching this file's
+existing convention of a comment explaining *why* above nearly everything.
+The real improvement isn't fewer lines, it's fewer places a future fix has
+to be applied more than once: all five of these patterns previously needed
+a bug fixed 2-3 times to be fixed everywhere it mattered (arguably how bugs
+7-11 above went unnoticed in some code paths after being fixed in others).
+Now each one is fixed, or breaks, in exactly one place.

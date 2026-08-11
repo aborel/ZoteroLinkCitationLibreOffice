@@ -172,62 +172,14 @@ End Function
 ' (equivalent of the VBA RExtract helper, called with bGroup1Bias:=True by
 ' Tokenize - meaning for a matched quoted JSON string, the surrounding quotes
 ' are stripped by using capture group 1's text instead of the whole match).
-Private Function RegexFindAll(sText As String, sPattern As String) As Variant
-    Dim oSearch As Object
-    Dim oResult As Object
-    Dim startPos As Long, endPos As Long
-    Dim results() As String
-    Dim c As Long
-
-    oSearch = MakeTextSearch(sPattern)
-    c = 0
-    ReDim results(1 To 1)
-    startPos = 0
-    endPos = Len(sText)
-
-    Do While startPos <= endPos
-        oResult = oSearch.searchForward(sText, startPos, endPos)
-        If oResult.subRegExpressions = 0 Then Exit Do
-        Dim mStart As Long, mEnd As Long
-        mStart = oResult.startOffset(0)
-        mEnd = oResult.endOffset(0)
-        If mEnd <= mStart Then Exit Do ' avoid infinite loop on zero-length match
-
-        Dim sVal As String
-        sVal = Mid(sText, mStart + 1, mEnd - mStart)
-
-        ' bGroup1Bias: if capture group 1 (the de-quoted string content)
-        ' participated in this match, use its text instead of the raw match
-        ' (which still has the surrounding quotes).
-        If oResult.subRegExpressions > 1 Then
-            Dim gStart As Long, gEnd As Long
-            gStart = oResult.startOffset(1)
-            gEnd = oResult.endOffset(1)
-            If gStart >= 0 And gEnd >= gStart Then
-                sVal = Mid(sText, gStart + 1, gEnd - gStart)
-            End If
-        End If
-
-        c = c + 1
-        ReDim Preserve results(1 To c)
-        results(c) = sVal
-
-        startPos = mEnd
-    Loop
-
-    If c = 0 Then
-        ReDim results(1 To 1)
-        results(1) = ""
-        RegexFindAll = results
-    Else
-        RegexFindAll = results
-    End If
-End Function
-
-' Returns match positions too (start offset, 0-based, and length) - needed when we
-' must turn a match back into a document TextRange (URL/email auto-linking).
-' Returns an array of arrays: (startOffset, length, matchedText) per row.
-Private Function RegexFindAllWithPos(sText As String, sPattern As String) As Variant
+' Runs a regex search across sText and returns an array of match-boundary
+' rows: Array(matchStart, matchEnd, group1Start, group1End) per match
+' (0-based offsets; group1Start/End are -1 if that capture group didn't
+' participate in the match). Factored out of RegexFindAll and
+' RegexFindAllWithPos below, which used to each duplicate this entire
+' searchForward loop - including its trickiest part, the zero-length-match
+' guard - differing only in what shape of result they built per match.
+Private Function FindAllMatchBounds(sText As String, sPattern As String) As Variant
     Dim oSearch As Object
     Dim oResult As Object
     Dim startPos As Long, endPos As Long
@@ -246,14 +198,91 @@ Private Function RegexFindAllWithPos(sText As String, sPattern As String) As Var
         Dim mStart As Long, mEnd As Long
         mStart = oResult.startOffset(0)
         mEnd = oResult.endOffset(0)
-        If mEnd <= mStart Then Exit Do
+        If mEnd <= mStart Then Exit Do ' avoid infinite loop on zero-length match
+
+        Dim gStart As Long, gEnd As Long
+        gStart = -1
+        gEnd = -1
+        If oResult.subRegExpressions > 1 Then
+            gStart = oResult.startOffset(1)
+            gEnd = oResult.endOffset(1)
+        End If
+
+        c = c + 1
+        ReDim Preserve results(c)
+        results(c) = Array(CLng(mStart), CLng(mEnd), CLng(gStart), CLng(gEnd))
+
+        startPos = mEnd
+    Loop
+
+    If c = -1 Then
+        Dim noMatches() As Variant
+        ReDim noMatches()
+        FindAllMatchBounds = noMatches
+    Else
+        FindAllMatchBounds = results
+    End If
+End Function
+
+' Finds every match of sPattern in sText. Returns a 1-based array of match strings
+' (equivalent of the VBA RExtract helper, called with bGroup1Bias:=True by
+' Tokenize - meaning for a matched quoted JSON string, the surrounding quotes
+' are stripped by using capture group 1's text instead of the whole match).
+Private Function RegexFindAll(sText As String, sPattern As String) As Variant
+    Dim bounds As Variant, i As Long
+    Dim results() As String
+    Dim c As Long
+
+    bounds = FindAllMatchBounds(sText, sPattern)
+    c = 0
+    ReDim results(1 To 1)
+
+    For i = LBound(bounds) To UBound(bounds)
+        Dim mStart As Long, mEnd As Long, gStart As Long, gEnd As Long
+        mStart = bounds(i)(0)
+        mEnd = bounds(i)(1)
+        gStart = bounds(i)(2)
+        gEnd = bounds(i)(3)
+
+        ' bGroup1Bias: if capture group 1 (the de-quoted string content)
+        ' participated in this match, use its text instead of the raw match
+        ' (which still has the surrounding quotes).
+        Dim sVal As String
+        sVal = Mid(sText, mStart + 1, mEnd - mStart)
+        If gStart >= 0 And gEnd >= gStart Then
+            sVal = Mid(sText, gStart + 1, gEnd - gStart)
+        End If
+
+        c = c + 1
+        ReDim Preserve results(1 To c)
+        results(c) = sVal
+    Next i
+
+    If c = 0 Then results(1) = ""
+    RegexFindAll = results
+End Function
+
+' Returns match positions too (start offset, 0-based, and length) - needed when we
+' must turn a match back into a document TextRange (URL/email auto-linking).
+' Returns an array of arrays: (startOffset, length, matchedText) per row.
+Private Function RegexFindAllWithPos(sText As String, sPattern As String) As Variant
+    Dim bounds As Variant, i As Long
+    Dim results() As Variant
+    Dim c As Long
+
+    bounds = FindAllMatchBounds(sText, sPattern)
+    c = -1
+    ReDim results(0)
+
+    For i = LBound(bounds) To UBound(bounds)
+        Dim mStart As Long, mEnd As Long
+        mStart = bounds(i)(0)
+        mEnd = bounds(i)(1)
 
         c = c + 1
         ReDim Preserve results(c)
         results(c) = Array(CLng(mStart), CLng(mEnd - mStart), Mid(sText, mStart + 1, mEnd - mStart))
-
-        startPos = mEnd
-    Loop
+    Next i
 
     If c = -1 Then
         ' BUGFIX: StarBasic rejects ANY explicit negative array bound outright -
@@ -751,6 +780,23 @@ End Function
 ' is using the char-walker/TextRange snapshots above instead of Long offsets.
 '-------------------------------------------------------------------
 
+' Fills in a CitationRec's bibliographic metadata (title/id/author/year) from
+' the parsed CSL_CITATION JSON, at a given citationItems index. Factored out
+' of three call sites (ExtractAuthorYearCitations, ExtractSerialNumberCitations,
+' and ZoteroLinkCitation's single-item fast path) that all built this same
+' shape by hand - only RangeStart/RangeEnd (which differ per call site's own
+' extraction logic) are left for the caller to set separately.
+Private Sub PopulateCitationMetadata(ByRef rec As CitationRec, json As Object, itemIndex As Long)
+    rec.BibTitle = RemoveHtmlTags(DicGet(json, "CSL.citationItems(" & itemIndex & ").itemData.title"))
+    rec.BibId = DicGet(json, "CSL.citationItems(" & itemIndex & ").itemData.id")
+    rec.BibAuthor = DicGet(json, "CSL.citationItems(" & itemIndex & ").itemData.author(0).family")
+
+    Dim yearVal As String
+    yearVal = DicGet(json, "CSL.citationItems(" & itemIndex & ").itemData.issued.dateparts(0)(0)")
+    If yearVal = "" Then yearVal = DicGet(json, "CSL.citationItems(" & itemIndex & ").itemData.issued.date-parts(0)(0)")
+    rec.BibYear = yearVal
+End Sub
+
 ' Extracts citations for author-year styles, e.g., (Dweba et al., 2017)
 Private Sub ExtractAuthorYearCitations(oAnchor As Object, sMarkName As String, ByRef citations() As CitationRec, _
         Optional onlyYear As Boolean, Optional multiRefCommaSep As Boolean)
@@ -837,14 +883,7 @@ CreateCitationObject:
 
         citations(rangeIndex).RangeStart = oStartMark
         citations(rangeIndex).RangeEnd = oEndMark
-        citations(rangeIndex).BibTitle = RemoveHtmlTags(DicGet(json, "CSL.citationItems(" & rangeIndex & ").itemData.title"))
-        citations(rangeIndex).BibId = DicGet(json, "CSL.citationItems(" & rangeIndex & ").itemData.id")
-        citations(rangeIndex).BibAuthor = DicGet(json, "CSL.citationItems(" & rangeIndex & ").itemData.author(0).family")
-
-        Dim yearVal As String
-        yearVal = DicGet(json, "CSL.citationItems(" & rangeIndex & ").itemData.issued.dateparts(0)(0)")
-        If yearVal = "" Then yearVal = DicGet(json, "CSL.citationItems(" & rangeIndex & ").itemData.issued.date-parts(0)(0)")
-        citations(rangeIndex).BibYear = yearVal
+        Call PopulateCitationMetadata(citations(rangeIndex), json, rangeIndex)
 
         inCitation = False
     End If
@@ -918,14 +957,7 @@ Private Sub ExtractSerialNumberCitations(oAnchor As Object, sMarkName As String,
 
                 citations(rangeIndex).RangeStart = oStartMark
                 citations(rangeIndex).RangeEnd = oEndMark
-                citations(rangeIndex).BibTitle = RemoveHtmlTags(DicGet(json, "CSL.citationItems(" & citOrder & ").itemData.title"))
-                citations(rangeIndex).BibId = DicGet(json, "CSL.citationItems(" & citOrder & ").itemData.id")
-                citations(rangeIndex).BibAuthor = DicGet(json, "CSL.citationItems(" & citOrder & ").itemData.author(0).family")
-
-                Dim yearVal As String
-                yearVal = DicGet(json, "CSL.citationItems(" & citOrder & ").itemData.issued.dateparts(0)(0)")
-                If yearVal = "" Then yearVal = DicGet(json, "CSL.citationItems(" & citOrder & ").itemData.issued.date-parts(0)(0)")
-                citations(rangeIndex).BibYear = yearVal
+                Call PopulateCitationMetadata(citations(rangeIndex), json, citOrder)
 
                 ' BUGFIX: this used to Err.Raise here if BibTitle came back empty
                 ' (a citOrder/citationItems mismatch, which shouldn't normally happen).
@@ -1157,7 +1189,6 @@ Private Sub ZoteroLinkCitation(Optional notify As Boolean)
     Dim authorForName As String, yearForName As String, titleSnippet As String
     Dim titleAnchor As String
     Dim searchTitle As String
-    Dim yearVal As String
     Dim oFoundPar As Object
     Dim oTempRange As Object
 
@@ -1244,12 +1275,7 @@ Private Sub ZoteroLinkCitation(Optional notify As Boolean)
                 ReDim cits(0 To 0)
                 cits(0).RangeStart = oMark.getAnchor().getStart()
                 cits(0).RangeEnd = oMark.getAnchor().getEnd()
-                cits(0).BibTitle = RemoveHtmlTags(DicGet(json, "CSL.citationItems(0).itemData.title"))
-                cits(0).BibId = DicGet(json, "CSL.citationItems(0).itemData.id")
-                cits(0).BibAuthor = DicGet(json, "CSL.citationItems(0).itemData.author(0).family")
-                yearVal = DicGet(json, "CSL.citationItems(0).itemData.issued.dateparts(0)(0)")
-                If yearVal = "" Then yearVal = DicGet(json, "CSL.citationItems(0).itemData.issued.date-parts(0)(0)")
-                cits(0).BibYear = yearVal
+                Call PopulateCitationMetadata(cits(0), json, 0)
             Else
                 Call ExtractCitations(oMark.getAnchor(), oMark.getName(), cits, styleId)
                 If UBound(cits) = -1 Then GoTo SkipToNextField
@@ -1396,15 +1422,16 @@ End Sub
 ' ZOTERO UNLINK FUNCTIONS
 '-------------------------------------------------------------------
 
-' Core engine: removes all "CITE_" internal hyperlinks and "Cite_" bookmarks
-' created by this macro. LO has no separate Hyperlinks collection like Word, so
-' this walks every text portion in the document and inspects HyperLinkURL.
-Private Sub FuncZoteroUnlinkCitations()
+' Clears HyperLinkURL on every text portion in the document whose URL
+' qualifies under the caller's flags. Factored out of
+' FuncZoteroUnlinkCitations and FuncZoteroUnlinkWebLinks, which used to
+' duplicate this same paragraph/portion double-loop, differing only in
+' which category of URL (Zotero citation links vs. plain web/email links)
+' actually gets cleared.
+Private Sub ClearHyperlinksWhere(bClearCitationLinks As Boolean, bClearWebLinks As Boolean)
     Dim oParEnum As Object, oPar As Object
     Dim oPortEnum As Object, oPort As Object
     Dim sUrl As String
-    Dim oBookmarks As Object, aNames() As String
-    Dim i As Long, n As Long
 
     oParEnum = GetText().createEnumeration()
     Do While oParEnum.hasMoreElements()
@@ -1415,13 +1442,23 @@ Private Sub FuncZoteroUnlinkCitations()
                 oPort = oPortEnum.nextElement()
                 sUrl = UCase(oPort.HyperLinkURL)
                 If Left(sUrl, 5) = "CITE_" Or Left(sUrl, 6) = "#CITE_" Then
-                    oPort.HyperLinkURL = ""
+                    If bClearCitationLinks Then oPort.HyperLinkURL = ""
+                ElseIf Left(sUrl, 4) = "HTTP" Or Left(sUrl, 7) = "MAILTO:" Then
+                    If bClearWebLinks Then oPort.HyperLinkURL = ""
                 End If
             Loop
         End If
     Loop
+End Sub
+
+' Core engine: removes all "CITE_" internal hyperlinks and "Cite_" bookmarks
+' created by this macro.
+Private Sub FuncZoteroUnlinkCitations()
+    Call ClearHyperlinksWhere(True, False)
 
     ' Delete our bookmarks (prefixed "Cite_")
+    Dim oBookmarks As Object, aNames() As String
+    Dim i As Long, n As Long
     oBookmarks = GetDoc().getBookmarks()
     n = -1
     ReDim aNames(oBookmarks.getCount())
@@ -1439,26 +1476,7 @@ End Sub
 ' Core engine: removes all WEB hyperlinks (http, https, mailto), skipping our
 ' own "CITE_" citation links.
 Private Sub FuncZoteroUnlinkWebLinks()
-    Dim oParEnum As Object, oPar As Object
-    Dim oPortEnum As Object, oPort As Object
-    Dim sUrl As String
-
-    oParEnum = GetText().createEnumeration()
-    Do While oParEnum.hasMoreElements()
-        oPar = oParEnum.nextElement()
-        If oPar.supportsService("com.sun.star.text.Paragraph") Then
-            oPortEnum = oPar.createEnumeration()
-            Do While oPortEnum.hasMoreElements()
-                oPort = oPortEnum.nextElement()
-                sUrl = UCase(oPort.HyperLinkURL)
-                If Left(sUrl, 5) = "CITE_" Or Left(sUrl, 6) = "#CITE_" Then
-                    ' skip - Zotero citation link
-                ElseIf Left(sUrl, 4) = "HTTP" Or Left(sUrl, 7) = "MAILTO:" Then
-                    oPort.HyperLinkURL = ""
-                End If
-            Loop
-        End If
-    Loop
+    Call ClearHyperlinksWhere(False, True)
 End Sub
 
 ' Public macro: unlinks all Zotero citations and resets their color.
@@ -1479,25 +1497,49 @@ End Sub
 '-------------------------------------------------------------------
 
 ' Applies a colour (RGB Long, or -1 for automatic) to every Zotero citation.
-Private Sub SetZoteroCitationColor(Optional lColor As Variant)
+' Returns an array of TextCursor objects, one per Zotero citation
+' ReferenceMark in the document, each spanning that mark's anchor. Factored
+' out of SetZoteroCitationColor and SetZoteroCitationStyle, which both used
+' to run this exact same "find every citation mark" search themselves,
+' differing only in which single character property they then applied.
+Private Function GetCitationCursors() As Variant
     Dim oMarks As Object, oMark As Object
-    Dim oCursor As Object
-    Dim lUseColor As Long
-    Dim i As Long
+    Dim results() As Object
+    Dim c As Long, i As Long
 
+    oMarks = GetDoc().getReferenceMarks()
+    c = -1
+    ReDim results(0)
+    For i = 0 To oMarks.getCount() - 1
+        oMark = oMarks.getByIndex(i)
+        If IsZoteroCitationMark(oMark.getName()) Then
+            c = c + 1
+            ReDim Preserve results(c)
+            results(c) = GetText().createTextCursorByRange(oMark.getAnchor())
+        End If
+    Next i
+
+    If c = -1 Then
+        Dim noResults() As Object
+        ReDim noResults()
+        GetCitationCursors = noResults
+    Else
+        GetCitationCursors = results
+    End If
+End Function
+
+Private Sub SetZoteroCitationColor(Optional lColor As Variant)
+    Dim lUseColor As Long
     If IsMissing(lColor) Then
         lUseColor = -1 ' default: automatic
     Else
         lUseColor = lColor
     End If
 
-    oMarks = GetDoc().getReferenceMarks()
-    For i = 0 To oMarks.getCount() - 1
-        oMark = oMarks.getByIndex(i)
-        If IsZoteroCitationMark(oMark.getName()) Then
-            oCursor = GetText().createTextCursorByRange(oMark.getAnchor())
-            oCursor.CharColor = lUseColor
-        End If
+    Dim cursors As Variant, i As Long
+    cursors = GetCitationCursors()
+    For i = LBound(cursors) To UBound(cursors)
+        cursors(i).CharColor = lUseColor
     Next i
 End Sub
 
@@ -1542,10 +1584,7 @@ End Sub
 '-------------------------------------------------------------------
 
 Private Sub SetZoteroCitationStyle(ByVal styleName As String)
-    Dim oMarks As Object, oMark As Object
-    Dim oCursor As Object
     Dim styleToApply As String
-    Dim i As Long
 
     If styleName = "" Then
         styleToApply = "No Character Style" ' LO's equivalent of "Default Paragraph Font"
@@ -1554,13 +1593,10 @@ Private Sub SetZoteroCitationStyle(ByVal styleName As String)
         styleToApply = styleName
     End If
 
-    oMarks = GetDoc().getReferenceMarks()
-    For i = 0 To oMarks.getCount() - 1
-        oMark = oMarks.getByIndex(i)
-        If IsZoteroCitationMark(oMark.getName()) Then
-            oCursor = GetText().createTextCursorByRange(oMark.getAnchor())
-            oCursor.CharStyleName = styleToApply
-        End If
+    Dim cursors As Variant, i As Long
+    cursors = GetCitationCursors()
+    For i = LBound(cursors) To UBound(cursors)
+        cursors(i).CharStyleName = styleToApply
     Next i
 End Sub
 
@@ -1631,12 +1667,18 @@ Private Function GetParagraphCursorsInRange(oRange As Object) As Variant
 End Function
 
 ' Finds all "http://"/"https://" text within oRange and turns it into a hyperlink.
-Private Sub ConvertTextToHyperlinks(oRange As Object)
+' Shared implementation behind ConvertTextToHyperlinks and
+' ConvertEmailsToHyperlinks below, which used to duplicate this entire
+' paragraph/regex-match loop, differing only in the regex pattern, whether
+' trailing sentence punctuation gets trimmed off a match (URLs only - an
+' email address is never followed by a bare "." that isn't part of the
+' address), and what prefix (if any) goes in front of the matched text.
+Private Sub ConvertMatchesToHyperlinks(oRange As Object, sPattern As String, sUrlPrefix As String, bTrimTrailingPunct As Boolean)
     Dim aParas As Variant, oPar As Object
     Dim aMatches As Variant
     Dim i As Long, pIdx As Long
     Dim sParaText As String
-    Dim urlText As String
+    Dim matchText As String
     Dim oCursor As Object
     Dim mStart As Long, mLen As Long
 
@@ -1644,29 +1686,36 @@ Private Sub ConvertTextToHyperlinks(oRange As Object)
     For pIdx = LBound(aParas) To UBound(aParas)
         oPar = aParas(pIdx)
         sParaText = oPar.getString()
-        aMatches = RegexFindAllWithPos(sParaText, "https?://[^ \t]+")
+        aMatches = RegexFindAllWithPos(sParaText, sPattern)
 
         For i = LBound(aMatches) To UBound(aMatches)
             mStart = aMatches(i)(0)
             mLen = aMatches(i)(1)
-            urlText = aMatches(i)(2)
+            matchText = aMatches(i)(2)
 
-            Do While Right(urlText, 1) = "." Or Right(urlText, 1) = "," Or Right(urlText, 1) = ")"
-                urlText = Left(urlText, Len(urlText) - 1)
-                mLen = mLen - 1
-            Loop
-            If mLen <= 0 Then GoTo NextMatch
+            If bTrimTrailingPunct Then
+                Do While Right(matchText, 1) = "." Or Right(matchText, 1) = "," Or Right(matchText, 1) = ")"
+                    matchText = Left(matchText, Len(matchText) - 1)
+                    mLen = mLen - 1
+                Loop
+                If mLen <= 0 Then GoTo NextMatch
+            End If
 
             oCursor = GetText().createTextCursorByRange(oPar.getStart())
             oCursor.goRight(mStart, False)
             oCursor.goRight(mLen, True)
 
             If oCursor.HyperLinkURL = "" Then
-                oCursor.HyperLinkURL = urlText
+                oCursor.HyperLinkURL = sUrlPrefix & matchText
             End If
 NextMatch:
         Next i
     Next pIdx
+End Sub
+
+' Finds all "http://"/"https://" text within oRange and turns it into a hyperlink.
+Private Sub ConvertTextToHyperlinks(oRange As Object)
+    Call ConvertMatchesToHyperlinks(oRange, "https?://[^ \t]+", "", True)
 End Sub
 
 ' Public macro: finds the Zotero bibliography and activates all URLs within it.
@@ -1687,32 +1736,7 @@ End Sub
 
 ' Finds all email addresses in oRange and converts them to "mailto:" hyperlinks.
 Private Sub ConvertEmailsToHyperlinks(oRange As Object)
-    Dim aParas As Variant, oPar As Object
-    Dim aMatches As Variant
-    Dim i As Long, pIdx As Long
-    Dim sParaText As String
-    Dim oCursor As Object
-    Dim mStart As Long, mLen As Long
-
-    aParas = GetParagraphCursorsInRange(oRange)
-    For pIdx = LBound(aParas) To UBound(aParas)
-        oPar = aParas(pIdx)
-        sParaText = oPar.getString()
-        aMatches = RegexFindAllWithPos(sParaText, "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
-
-        For i = LBound(aMatches) To UBound(aMatches)
-            mStart = aMatches(i)(0)
-            mLen = aMatches(i)(1)
-
-            oCursor = GetText().createTextCursorByRange(oPar.getStart())
-            oCursor.goRight(mStart, False)
-            oCursor.goRight(mLen, True)
-
-            If oCursor.HyperLinkURL = "" Then
-                oCursor.HyperLinkURL = "mailto:" & aMatches(i)(2)
-            End If
-        Next i
-    Next pIdx
+    Call ConvertMatchesToHyperlinks(oRange, "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", "mailto:", False)
 End Sub
 
 ' Public macro: finds and activates all email addresses in the entire document.
