@@ -37,6 +37,8 @@ around and re-running them after any future edit to `ZoteroCiteLinker.bas`.
 | `run_no_url_bibliography_test.py` | Wires the above together - this is the test that would have caught the "Index out of defined range" crash reported against a real style with no bibliography URLs (see the bug writeup below). |
 | `multiref_driver.bas`           | Basic code that calls `ExtractAuthorYearCitations` directly with both values of `multiRefCommaSep` against the same synthetic citation text. |
 | `run_multiref_test.py`          | Wires the above together - checks the two calls produce genuinely different citation counts (see the bug writeup below). |
+| `grouped_color_driver.bas`      | Basic code that links `real_sample_grouped.odt`'s citations, requests a specific color, and checks every hyperlinked portion actually got it. |
+| `run_grouped_color_test.py`     | Wires the above together - the test that would have caught the grouped-citation coloring bug (see the bug writeup below). |
 
 ## Prerequisites
 
@@ -70,9 +72,10 @@ around and re-running them after any future edit to `ZoteroCiteLinker.bas`.
    python3 run_title_fallback_test.py
    python3 run_no_url_bibliography_test.py
    python3 run_multiref_test.py
+   python3 run_grouped_color_test.py
    ```
 
-   All eight exit non-zero and print `FAIL ...` lines on failure; add
+   All nine exit non-zero and print `FAIL ...` lines on failure; add
    `--port 2003` to any of them if you started LibreOffice on a different
    port.
 
@@ -561,3 +564,51 @@ to be applied more than once: all five of these patterns previously needed
 a bug fixed 2-3 times to be fixed everywhere it mattered (arguably how bugs
 7-11 above went unnoticed in some code paths after being fixed in others).
 Now each one is fixed, or breaks, in exactly one place.
+
+## A fifteenth bug: coloring only ever reached the first citation in a group
+
+Found by a user running "Change Citation Color" after linking: the first
+in-text citation took the requested color, the rest didn't.
+
+`SetZoteroCitationColor` (via `GetCitationCursors`, both before and after
+the consolidation pass above - this bug predates that refactor, which only
+moved the loop, not the underlying cursor strategy) built one `TextCursor`
+per Zotero **ReferenceMark's full anchor** and set `CharColor` on it. That
+works for a single-item citation, where the whole mark *is* one hyperlink.
+It silently failed for a **grouped** citation like `"[3,4]"` - one
+ReferenceMark whose anchor spans two separately-hyperlinked sub-portions
+(`"3"` links to one bookmark, `"4"` to a different one) plus unlinked
+punctuation (`"["`, `","`, `"]"`).
+
+The failure mode is subtle enough to be worth spelling out, since it won't
+show up in an API-level check the way most bugs in this project did:
+setting `CharColor` on a cursor spanning that mixed-hyperlink range, then
+immediately reading `.CharColor` back **from that same cursor**, reports the
+newly-requested color correctly. But the actual rendered color of the
+individually-hyperlinked `"3"` and `"4"` runs never changes - they stay
+whatever LibreOffice's default hyperlink color is (a dark blue, `RGB` value
+`128`), forever, regardless of what's requested. The cursor-level read lies;
+only checking the actual text portions (`ThisComponent.getText().
+createEnumeration()` down to portion level, filtering by `HyperLinkURL`)
+reveals the real state. This is why the fix for bug 11 (`Err.Raise`) and
+this one both eventually needed the same debugging move: don't trust a
+property read back from the object you just wrote to when a citation was
+"the first `Sub` you happen to test" - a document with only single-item
+citations (as most of this suite's fixtures are, deliberately, since they
+came from real, mostly non-grouped, documents) would never surface this.
+
+**Fix:** `GetCitationCursors` now walks the document's actual hyperlinked
+text portions directly - the same technique `ClearHyperlinksWhere`
+(consolidated for the unlink case above) already used correctly - collecting
+every portion whose `HyperLinkURL` targets one of our `Cite_...` bookmarks,
+rather than one cursor per ReferenceMark. Each portion then gets its own
+property assignment instead of being folded into one assignment over a
+range it doesn't uniquely occupy. This also fixes `SetZoteroCitationStyle`
+("Set Citation Style"), which shares `GetCitationCursors` via the
+consolidation above and would have had the identical failure mode, though
+no user had reported it yet.
+
+`run_grouped_color_test.py` links `real_sample_grouped.odt` (already in
+this suite), requests a color, and checks every hyperlinked portion actually
+received it - including the two individually-linked digits from the grouped
+mark, not just whichever citation happened to come first.

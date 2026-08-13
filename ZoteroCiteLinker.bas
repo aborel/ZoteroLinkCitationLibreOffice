@@ -105,6 +105,16 @@
 '      behaviour. Fixed and covered by a synthetic regression test (see
 '      /tests/run_multiref_test.py), but - per the rest of this note - still not
 '      confirmed against a real document using any of those three styles.
+'   4. SetZoteroCitationColor/SetZoteroCitationStyle used to only reliably reach the
+'      FIRST citation in a grouped/multi-item ReferenceMark (e.g. "[3,4]") - a bug
+'      in GetCitationCursors, which built one cursor per ReferenceMark's full anchor
+'      rather than per actual hyperlinked sub-portion. Setting CharColor on a cursor
+'      spanning a grouped mark's mixed-hyperlink range reported the requested color
+'      back correctly when re-read from that SAME cursor, but the real, rendered
+'      color of the individually-hyperlinked sub-portions never changed. Fixed by
+'      walking hyperlinked text portions directly instead (see GetCitationCursors'
+'      own comment for the full story) and covered by
+'      /tests/run_grouped_color_test.py.
 ' Please test further against real Zotero-linked .odt files (especially with
 ' author-year citation styles) and report back anything that doesn't match so the
 ' relevant section can be adjusted.
@@ -1497,27 +1507,55 @@ End Sub
 '-------------------------------------------------------------------
 
 ' Applies a colour (RGB Long, or -1 for automatic) to every Zotero citation.
-' Returns an array of TextCursor objects, one per Zotero citation
-' ReferenceMark in the document, each spanning that mark's anchor. Factored
-' out of SetZoteroCitationColor and SetZoteroCitationStyle, which both used
-' to run this exact same "find every citation mark" search themselves,
-' differing only in which single character property they then applied.
+' Returns an array of the actual hyperlinked text-portion objects for every
+' Zotero citation in the document (i.e. every run of text whose
+' HyperLinkURL targets one of our own "Cite_..." bookmarks). Used by
+' SetZoteroCitationColor and SetZoteroCitationStyle to apply one character
+' property to every citation.
+'
+' BUGFIX: this used to build one TextCursor per ReferenceMark's FULL anchor
+' instead (via oMark.getAnchor()), which works for a single-item citation
+' (the whole mark IS one hyperlink) but silently fails for a grouped
+' citation like "[3,4]" - one ReferenceMark whose anchor spans TWO
+' separately-hyperlinked sub-portions ("3" and "4", linking to different
+' bookmarks) plus unlinked punctuation. Confirmed directly: setting CharColor
+' via a cursor spanning that whole mixed-hyperlink range reported the new
+' color back correctly when re-read from that same cursor, but the actual
+' rendered color of the "3" and "4" runs never changed - they stayed
+' whatever LibreOffice's default hyperlink color is, forever, regardless of
+' what was requested. In practice this meant "Change Citation Color" (and,
+' presumably, "Set Citation Style") only ever worked on the FIRST citation
+' in a grouped/multi-item mark, leaving the rest looking unchanged. Walking
+' actual hyperlinked portions directly - the same technique
+' ClearHyperlinksWhere already used correctly for unlinking - fixes this,
+' since each sub-portion then gets its own property assignment rather than
+' being folded into one assignment over a range it doesn't uniquely occupy.
 Private Function GetCitationCursors() As Variant
-    Dim oMarks As Object, oMark As Object
+    Dim oParEnum As Object, oPar As Object
+    Dim oPortEnum As Object, oPort As Object
+    Dim sUrl As String
     Dim results() As Object
-    Dim c As Long, i As Long
+    Dim c As Long
 
-    oMarks = GetDoc().getReferenceMarks()
     c = -1
     ReDim results(0)
-    For i = 0 To oMarks.getCount() - 1
-        oMark = oMarks.getByIndex(i)
-        If IsZoteroCitationMark(oMark.getName()) Then
-            c = c + 1
-            ReDim Preserve results(c)
-            results(c) = GetText().createTextCursorByRange(oMark.getAnchor())
+
+    oParEnum = GetText().createEnumeration()
+    Do While oParEnum.hasMoreElements()
+        oPar = oParEnum.nextElement()
+        If oPar.supportsService("com.sun.star.text.Paragraph") Then
+            oPortEnum = oPar.createEnumeration()
+            Do While oPortEnum.hasMoreElements()
+                oPort = oPortEnum.nextElement()
+                sUrl = UCase(oPort.HyperLinkURL)
+                If Left(sUrl, 5) = "CITE_" Or Left(sUrl, 6) = "#CITE_" Then
+                    c = c + 1
+                    ReDim Preserve results(c)
+                    results(c) = oPort
+                End If
+            Loop
         End If
-    Next i
+    Loop
 
     If c = -1 Then
         Dim noResults() As Object
